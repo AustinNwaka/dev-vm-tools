@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # vm-tools/install.sh  —  Development VM bootstrap
-# Version: 1.1.0
+# Version: 1.2.0
 #
 # Supported OS families:
 #   • Ubuntu / Debian
@@ -20,9 +20,10 @@
 #   • All package manager repos authenticated via official GPG keys
 #   • Script downloads verified with checksums or via HTTPS to canonical domains
 #   • No raw-pipe-to-bash for unsigned/unverified sources
-#   • nvm, uv, ruff, starship installer scripts fetched only from their
-#     respective official GitHub/CDN endpoints over TLS; SHA256 verified
-#     where the upstream provides a checksum manifest.
+#   • nvm, uv, ruff, starship, rustup, Helm, Codex, and code-server installer
+#     scripts are fetched only from their official domains over TLS
+#   • GitHub release binaries are checked against the asset sha256 digest
+#   • kubectl is checked against the checksum published by dl.k8s.io
 # =============================================================================
 set -euo pipefail
 
@@ -53,6 +54,17 @@ run() {
 
 run_visible() {
   if $DRY_RUN; then dry "$@"; else eval "$@" 2>&1 | tee -a "$LOG_FILE"; fi
+}
+
+file_sha256() {
+  local file="$1"
+  if command -v sha256sum &>/dev/null; then
+    sha256sum "$file" | awk '{print $1}'
+  elif command -v shasum &>/dev/null; then
+    shasum -a 256 "$file" | awk '{print $1}'
+  else
+    error "sha256sum or shasum is required to verify downloads"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -101,7 +113,18 @@ load_config() {
     INSTALL_GIT=true; INSTALL_JQ=true; INSTALL_CURL=true; INSTALL_MAKE=true
     INSTALL_UNZIP=true; INSTALL_DIRENV=true; INSTALL_STARSHIP=true
     INSTALL_RIPGREP=true; INSTALL_FZF=true; INSTALL_HTOP=true; INSTALL_TREE=true
+    INSTALL_CODEX=false; INSTALL_CLAUDE=false; INSTALL_VSCODE_CLI=false
+    INSTALL_CODE_SERVER=false; INSTALL_GH=true; INSTALL_LAZYGIT=true
+    INSTALL_DELTA=true; INSTALL_BAT=true; INSTALL_FD=true; INSTALL_ZOXIDE=true
+    INSTALL_TMUX=true; INSTALL_SHELLCHECK=true; INSTALL_RUST=false
+    INSTALL_JUST=false; INSTALL_YQ=false; INSTALL_KUBECTL=false
+    INSTALL_HELM=false; INSTALL_K9S=false; INSTALL_NEOVIM=false
     NODE_VERSION="lts/*"; GO_VERSION=""; PNPM_VERSION=""; ANSIBLE_VERSION=""
+    CODEX_VERSION=""; CLAUDE_VERSION=""; VSCODE_CLI_COMMIT=""
+    CODE_SERVER_VERSION=""; LAZYGIT_VERSION=""; DELTA_VERSION=""
+    ZOXIDE_VERSION=""; RUST_TOOLCHAIN="stable"; JUST_VERSION=""
+    YQ_VERSION=""; KUBECTL_VERSION=""; HELM_VERSION=""; K9S_VERSION=""
+    NEOVIM_VERSION=""
     SHELL_RC=""
   fi
 
@@ -112,7 +135,12 @@ load_config() {
                INSTALL_ANSIBLE INSTALL_TERRAFORM INSTALL_GIT INSTALL_JQ \
                INSTALL_CURL INSTALL_MAKE INSTALL_UNZIP INSTALL_DIRENV \
                INSTALL_STARSHIP INSTALL_BASH_PROMPT INSTALL_RIPGREP \
-               INSTALL_FZF INSTALL_HTOP INSTALL_TREE; do
+               INSTALL_FZF INSTALL_HTOP INSTALL_TREE \
+               INSTALL_CODEX INSTALL_CLAUDE INSTALL_VSCODE_CLI INSTALL_CODE_SERVER \
+               INSTALL_GH INSTALL_LAZYGIT INSTALL_DELTA INSTALL_BAT INSTALL_FD \
+               INSTALL_ZOXIDE INSTALL_TMUX INSTALL_SHELLCHECK \
+               INSTALL_RUST INSTALL_JUST INSTALL_YQ INSTALL_KUBECTL \
+               INSTALL_HELM INSTALL_K9S INSTALL_NEOVIM; do
       declare -g "$var"=false
     done
     for t in "${ONLY_TOOLS[@]}"; do
@@ -190,6 +218,10 @@ append_to_shell_rc() {
   local marker="$1"
   local block="$2"
   if [[ "$SHELL_RC" == *fish* ]]; then return; fi  # fish handled separately
+  if $DRY_RUN; then
+    dry "append to ${SHELL_RC}: ${marker}"
+    return
+  fi
   if ! grep -qF "$marker" "$SHELL_RC" 2>/dev/null; then
     echo -e "\n$block" >> "$SHELL_RC"
     info "Added to $SHELL_RC: $marker"
@@ -206,11 +238,11 @@ install_prereqs() {
       run "$SUDO apt-get update -qq"
       run "$SUDO apt-get install -y -qq \
         ca-certificates gnupg2 lsb-release apt-transport-https \
-        software-properties-common build-essential"
+        software-properties-common build-essential python3"
       ;;
     rhel)
       run "$SUDO dnf install -y -q \
-        ca-certificates gnupg2 curl wget \
+        ca-certificates gnupg2 curl wget python3 \
         @development-tools"
       ;;
     macos)
@@ -220,8 +252,37 @@ install_prereqs() {
         run_visible '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
       fi
       run "brew update --quiet"
+      if ! command -v python3 &>/dev/null; then
+        run "brew install python3"
+      fi
       ;;
   esac
+}
+
+# ---------------------------------------------------------------------------
+# CPU / OS tokens shared by release-asset installers
+# ---------------------------------------------------------------------------
+detect_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64)
+      ARCH_RUST="x86_64"
+      ARCH_GO="amd64"
+      ARCH_LAZY="x86_64"
+      ;;
+    aarch64|arm64)
+      ARCH_RUST="aarch64"
+      ARCH_GO="arm64"
+      ARCH_LAZY="arm64"
+      ;;
+    *) error "Unsupported CPU architecture: $(uname -m)" ;;
+  esac
+  if [[ "$OS_FAMILY" == "macos" ]]; then
+    ARCH_OS="darwin"
+    ARCH_OS_TITLE="Darwin"
+  else
+    ARCH_OS="linux"
+    ARCH_OS_TITLE="Linux"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -276,6 +337,18 @@ install_common_utils() {
       to_install_brew+=" $pkg"
     fi
   done
+  if [[ "${INSTALL_BAT:-true}" == "true" ]]; then
+    to_install_debian+=" bat"; to_install_rhel+=" bat"; to_install_brew+=" bat"
+  fi
+  if [[ "${INSTALL_FD:-true}" == "true" ]]; then
+    to_install_debian+=" fd-find"; to_install_rhel+=" fd-find"; to_install_brew+=" fd"
+  fi
+  if [[ "${INSTALL_TMUX:-true}" == "true" ]]; then
+    to_install_debian+=" tmux"; to_install_rhel+=" tmux"; to_install_brew+=" tmux"
+  fi
+  if [[ "${INSTALL_SHELLCHECK:-true}" == "true" ]]; then
+    to_install_debian+=" shellcheck"; to_install_rhel+=" shellcheck"; to_install_brew+=" shellcheck"
+  fi
   # wget is fine without a flag (always present)
   to_install_debian+=" wget"; to_install_rhel+=" wget"; to_install_brew+=" wget"
 
@@ -288,6 +361,24 @@ install_common_utils() {
   # direnv hook
   if [[ "${INSTALL_DIRENV:-true}" == "true" ]]; then
     append_to_shell_rc "# direnv" 'eval "$(direnv hook bash)"'
+  fi
+
+  # Debian names these binaries batcat and fdfind to avoid unrelated packages.
+  if [[ "$OS_FAMILY" == "debian" ]]; then
+    if [[ "${INSTALL_BAT:-true}" == "true" ]]; then
+      if $DRY_RUN; then
+        dry "ln -sf /usr/bin/batcat /usr/local/bin/bat"
+      elif [[ -x /usr/bin/batcat && ! -e /usr/local/bin/bat ]]; then
+        $SUDO ln -sf /usr/bin/batcat /usr/local/bin/bat
+      fi
+    fi
+    if [[ "${INSTALL_FD:-true}" == "true" ]]; then
+      if $DRY_RUN; then
+        dry "ln -sf /usr/bin/fdfind /usr/local/bin/fd"
+      elif [[ -x /usr/bin/fdfind && ! -e /usr/local/bin/fd ]]; then
+        $SUDO ln -sf /usr/bin/fdfind /usr/local/bin/fd
+      fi
+    fi
   fi
 
   success "Common utilities done"
@@ -572,7 +663,7 @@ install_golang() {
         files=stable[0]['files']; \
         f=[x for x in files if x['arch']=='${arch}' and x['os']=='${goos}']; \
         print(f[0]['sha256'])" 2>/dev/null)
-    actual=$(sha256sum "/tmp/${tarball}" | awk '{print $1}')
+    actual="$(file_sha256 "/tmp/${tarball}")"
     if [[ "$expected" != "$actual" ]]; then
       error "SHA256 mismatch for ${tarball}! Expected: ${expected}  Got: ${actual}"
     fi
@@ -679,11 +770,561 @@ install_opencode() {
 }
 
 # ---------------------------------------------------------------------------
+# Shared helpers for the tools below
+# ---------------------------------------------------------------------------
+ensure_user_bin_path() {
+  append_to_shell_rc "# ~/.local/bin" 'export PATH="${HOME}/.local/bin:$PATH"'
+  case ":$PATH:" in
+    *":${HOME}/.local/bin:"*) ;;
+    *) export PATH="${HOME}/.local/bin:$PATH" ;;
+  esac
+}
+
+resolve_github_tag() {
+  local repo="$1"
+  local tag="${2:-}"
+  local effective
+  if [[ -n "$tag" ]]; then
+    printf '%s\n' "$tag"
+    return
+  fi
+  effective="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")"
+  basename "$effective"
+}
+
+github_asset_meta() {
+  local repo="$1" tag="$2" asset="$3"
+  local api
+  if [[ -z "$tag" ]]; then
+    api="https://api.github.com/repos/${repo}/releases/latest"
+  else
+    api="https://api.github.com/repos/${repo}/releases/tags/${tag}"
+  fi
+  command -v python3 &>/dev/null || error "python3 is required to read GitHub release metadata"
+  curl -fsSL \
+    -H "Accept: application/vnd.github+json" \
+    -H "User-Agent: dev-vm-tools" \
+    "$api" | python3 -c '
+import json, sys
+asset = sys.argv[1]
+data = json.load(sys.stdin)
+if "assets" not in data:
+    sys.stderr.write(data.get("message", "GitHub release lookup failed") + "\n")
+    sys.exit(1)
+for item in data.get("assets", []):
+    if item["name"] == asset:
+        digest = item.get("digest") or ""
+        if not digest.startswith("sha256:"):
+            sys.stderr.write("GitHub asset has no sha256 digest: " + asset + "\n")
+            sys.exit(1)
+        print(item["browser_download_url"])
+        print(digest.split(":", 1)[1].lower())
+        sys.exit(0)
+sys.stderr.write("Asset not found: " + asset + "\n")
+sys.exit(1)
+' "$asset"
+}
+
+download_verified_asset() {
+  local repo="$1" tag="$2" asset="$3" dest="$4"
+  local meta url digest actual
+  meta="$(github_asset_meta "$repo" "$tag" "$asset")" || error "Could not resolve ${asset} from ${repo}"
+  url="$(sed -n '1p' <<<"$meta")"
+  digest="$(sed -n '2p' <<<"$meta")"
+  info "Downloading ${asset}"
+  curl -fL --retry 3 --retry-delay 2 -o "$dest" "$url"
+  actual="$(file_sha256 "$dest")"
+  if [[ "$actual" != "$digest" ]]; then
+    error "SHA256 mismatch for ${asset}. Expected ${digest} got ${actual}"
+  fi
+  info "SHA256 verified for ${asset}"
+}
+
+assert_safe_tar_paths() {
+  local archive="$1" listing
+  listing="$(tar -tzf "$archive")" || error "Could not read archive $(basename "$archive")"
+  if awk 'index($0, "..") || substr($0, 1, 1) == "/" { found = 1 } END { exit found ? 0 : 1 }' <<<"$listing"; then
+    error "Refusing to extract $(basename "$archive"): archive path escapes the destination"
+  fi
+}
+
+install_github_bin() {
+  local repo="$1" tag="$2" asset="$3" bin="$4"
+  local tmp archive found="" entry base
+  tmp="$(mktemp -d)"
+  archive="${tmp}/${asset}"
+  download_verified_asset "$repo" "$tag" "$asset" "$archive"
+  if [[ "$asset" == *.tar.gz ]]; then
+    assert_safe_tar_paths "$archive"
+    tar -C "$tmp" -xzf "$archive"
+    while IFS= read -r entry; do
+      base="$(basename "$entry")"
+      if [[ "$base" == "$bin" && -f "${tmp}/${entry}" ]]; then
+        found="${tmp}/${entry}"
+        break
+      fi
+    done < <(tar -tzf "$archive")
+    [[ -n "$found" ]] || error "Binary ${bin} not found in ${asset}"
+    $SUDO install -m 0755 "$found" "/usr/local/bin/${bin}"
+  else
+    $SUDO install -m 0755 "$archive" "/usr/local/bin/${bin}"
+  fi
+  rm -rf "$tmp"
+}
+
+configure_git_delta() {
+  command -v git &>/dev/null || return 0
+  command -v delta &>/dev/null || return 0
+  if git config --global --get core.pager >/dev/null 2>&1; then
+    info "git core.pager is already set; leaving delta configuration unchanged"
+    return 0
+  fi
+  git config --global core.pager delta
+  git config --global interactive.diffFilter "delta --color-only"
+  git config --global delta.navigate true
+  if ! git config --global --get merge.conflictStyle >/dev/null 2>&1; then
+    git config --global merge.conflictStyle zdiff3
+  fi
+  info "Configured git to page diffs with delta"
+}
+
+# ---------------------------------------------------------------------------
+# Codex CLI
+# ---------------------------------------------------------------------------
+install_codex() {
+  [[ "${INSTALL_CODEX:-false}" == "true" ]] || { info "Skipping Codex CLI"; return; }
+  section "Codex CLI"
+  if command -v codex &>/dev/null || [[ -x "${HOME}/.local/bin/codex" ]]; then
+    success "codex already installed"
+    return
+  fi
+  local release="${CODEX_VERSION:-latest}"
+  [[ -z "$release" ]] && release="latest"
+  info "Installing Codex CLI ${release} from https://chatgpt.com/codex/install.sh"
+  run_visible "curl -fsSL https://chatgpt.com/codex/install.sh | env CODEX_NON_INTERACTIVE=true CODEX_RELEASE='${release}' sh"
+  ensure_user_bin_path
+  success "Codex CLI installed (run 'codex' to sign in)"
+}
+
+# ---------------------------------------------------------------------------
+# Claude Code
+# ---------------------------------------------------------------------------
+claude_install_signing_key() {
+  local dest="$1"
+  local tmp fpr gpg_bin
+  tmp="$(mktemp)"
+  curl -fsSL https://downloads.claude.ai/keys/claude-code.asc -o "$tmp"
+  if command -v gpg &>/dev/null; then
+    gpg_bin="gpg"
+  elif command -v gpg2 &>/dev/null; then
+    gpg_bin="gpg2"
+  else
+    rm -f "$tmp"
+    error "gpg is required to verify the Claude Code signing key"
+  fi
+  fpr="$("$gpg_bin" --show-keys --with-colons "$tmp" | awk -F: '/^fpr:/ {print $10; exit}')"
+  if [[ "$fpr" != "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE" ]]; then
+    rm -f "$tmp"
+    error "Claude Code signing key fingerprint mismatch (got ${fpr:-none})"
+  fi
+  info "Claude Code signing key fingerprint verified"
+  $SUDO install -d -m 0755 "$(dirname "$dest")"
+  $SUDO install -m 0644 "$tmp" "$dest"
+  rm -f "$tmp"
+}
+
+install_claude() {
+  [[ "${INSTALL_CLAUDE:-false}" == "true" ]] || { info "Skipping Claude Code"; return; }
+  section "Claude Code"
+  if command -v claude &>/dev/null || [[ -x "${HOME}/.local/bin/claude" ]]; then
+    success "claude already installed"
+    return
+  fi
+
+  local requested="${CLAUDE_VERSION:-stable}"
+  [[ -z "$requested" ]] && requested="stable"
+
+  if [[ "$requested" != "stable" && "$requested" != "latest" ]]; then
+    info "Installing Claude Code ${requested} from https://claude.ai/install.sh"
+    run_visible "curl -fsSL https://claude.ai/install.sh | bash -s '${requested}'"
+    ensure_user_bin_path
+    success "Claude Code installed (run 'claude' to sign in)"
+    return
+  fi
+
+  case "$OS_FAMILY" in
+    debian)
+      if $DRY_RUN; then
+        dry "install claude-code from the ${requested} apt repository"
+        return
+      fi
+      claude_install_signing_key /etc/apt/keyrings/claude-code.asc
+      echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/${requested} ${requested} main" \
+        | $SUDO tee /etc/apt/sources.list.d/claude-code.list >/dev/null
+      $SUDO apt-get update -qq
+      $SUDO apt-get install -y -qq claude-code
+      ;;
+    rhel)
+      if $DRY_RUN; then
+        dry "install claude-code from the ${requested} dnf repository"
+        return
+      fi
+      claude_install_signing_key /etc/pki/rpm-gpg/claude-code.asc
+      $SUDO rpm --import /etc/pki/rpm-gpg/claude-code.asc
+      $SUDO tee /etc/yum.repos.d/claude-code.repo >/dev/null <<EOF
+[claude-code]
+name=Claude Code
+baseurl=https://downloads.claude.ai/claude-code/rpm/${requested}
+enabled=1
+gpgcheck=1
+repo_gpgcheck=0
+gpgkey=file:///etc/pki/rpm-gpg/claude-code.asc
+EOF
+      $SUDO dnf install -y -q claude-code
+      ;;
+    macos)
+      if [[ "$requested" == "latest" ]]; then
+        run "brew install --cask claude-code@latest"
+      else
+        run "brew install --cask claude-code"
+      fi
+      ;;
+  esac
+  success "Claude Code installed (run 'claude' to sign in)"
+}
+
+# ---------------------------------------------------------------------------
+# VS Code CLI (hosts VS Code Server via `code tunnel`)
+# ---------------------------------------------------------------------------
+install_vscode_cli() {
+  [[ "${INSTALL_VSCODE_CLI:-false}" == "true" ]] || { info "Skipping VS Code CLI"; return; }
+  section "VS Code CLI"
+  if command -v code &>/dev/null; then
+    success "code CLI already installed"
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local platform="cli-${ARCH_OS}-${ARCH_GO/amd64/x64}"
+  local url
+  if [[ -n "${VSCODE_CLI_COMMIT:-}" ]]; then
+    url="https://update.code.visualstudio.com/commit:${VSCODE_CLI_COMMIT}/${platform}/stable"
+  else
+    url="https://code.visualstudio.com/sha/download?build=stable&os=${platform}"
+  fi
+  if $DRY_RUN; then
+    dry "install VS Code CLI from ${url} to /usr/local/bin/code"
+    return
+  fi
+  local tmp archive
+  tmp="$(mktemp -d)"
+  archive="${tmp}/vscode-cli.tar.gz"
+  info "Downloading VS Code CLI (${platform})"
+  curl -fL --retry 3 --retry-delay 2 -o "$archive" "$url"
+  assert_safe_tar_paths "$archive"
+  tar -C "$tmp" -xzf "$archive"
+  [[ -f "${tmp}/code" ]] || error "VS Code CLI archive did not contain a code binary"
+  $SUDO install -m 0755 "${tmp}/code" /usr/local/bin/code
+  rm -rf "$tmp"
+  success "VS Code CLI installed (run 'code tunnel' to start VS Code Server)"
+}
+
+# ---------------------------------------------------------------------------
+# code-server (browser VS Code; not started)
+# ---------------------------------------------------------------------------
+install_code_server() {
+  [[ "${INSTALL_CODE_SERVER:-false}" == "true" ]] || { info "Skipping code-server"; return; }
+  section "code-server"
+  if command -v code-server &>/dev/null; then
+    success "code-server already installed"
+    return
+  fi
+  local args="--method=detect"
+  [[ -n "${CODE_SERVER_VERSION:-}" ]] && args+=" --version=${CODE_SERVER_VERSION}"
+  info "Installing code-server from https://code-server.dev/install.sh"
+  run_visible "curl -fsSL https://code-server.dev/install.sh | sh -s -- ${args}"
+  success "code-server installed (not started; run 'code-server' when you want it)"
+}
+
+# ---------------------------------------------------------------------------
+# GitHub CLI
+# ---------------------------------------------------------------------------
+install_gh() {
+  [[ "${INSTALL_GH:-true}" == "true" ]] || { info "Skipping GitHub CLI"; return; }
+  section "GitHub CLI"
+  if command -v gh &>/dev/null; then
+    success "gh $(gh --version | head -1) already installed"
+    return
+  fi
+  case "$OS_FAMILY" in
+    debian)
+      run "$SUDO install -m 0755 -d /etc/apt/keyrings"
+      run "curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | $SUDO tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null"
+      run "$SUDO chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg"
+      run "echo 'deb [arch='\$(dpkg --print-architecture)' signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main' | $SUDO tee /etc/apt/sources.list.d/github-cli.list > /dev/null"
+      run "$SUDO apt-get update -qq && $SUDO apt-get install -y -qq gh"
+      ;;
+    rhel)
+      run "$SUDO dnf install -y -q dnf-plugins-core"
+      run "$SUDO dnf config-manager --add-repo https://cli.github.com/packages/rpm/gh-cli.repo"
+      run "$SUDO dnf install -y -q gh"
+      ;;
+    macos)
+      run "brew install gh"
+      ;;
+  esac
+  success "GitHub CLI installed"
+}
+
+# ---------------------------------------------------------------------------
+# GitHub-released CLI tools
+# ---------------------------------------------------------------------------
+install_lazygit() {
+  [[ "${INSTALL_LAZYGIT:-true}" == "true" ]] || { info "Skipping lazygit"; return; }
+  section "lazygit"
+  if command -v lazygit &>/dev/null; then
+    success "lazygit already installed"
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local tag ver asset
+  tag="$(resolve_github_tag jesseduffield/lazygit "${LAZYGIT_VERSION:-}")"
+  ver="${tag#v}"
+  asset="lazygit_${ver}_${ARCH_OS}_${ARCH_LAZY}.tar.gz"
+  if $DRY_RUN; then dry "install lazygit ${tag} (${asset}) to /usr/local/bin"; return; fi
+  install_github_bin jesseduffield/lazygit "$tag" "$asset" lazygit
+  success "lazygit $(lazygit --version 2>/dev/null | head -1)"
+}
+
+install_delta() {
+  [[ "${INSTALL_DELTA:-true}" == "true" ]] || { info "Skipping delta"; return; }
+  section "delta"
+  if command -v delta &>/dev/null; then
+    success "delta already installed"
+    if ! $DRY_RUN; then configure_git_delta; fi
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local tag ver triple asset
+  tag="$(resolve_github_tag dandavison/delta "${DELTA_VERSION:-}")"
+  ver="${tag#v}"
+  if [[ "$ARCH_OS" == "darwin" ]]; then
+    triple="${ARCH_RUST}-apple-darwin"
+  else
+    triple="${ARCH_RUST}-unknown-linux-gnu"
+  fi
+  asset="delta-${ver}-${triple}.tar.gz"
+  if $DRY_RUN; then dry "install delta ${tag} (${asset}) to /usr/local/bin"; return; fi
+  install_github_bin dandavison/delta "$tag" "$asset" delta
+  configure_git_delta
+  success "delta $(delta --version 2>/dev/null | head -1)"
+}
+
+install_zoxide() {
+  [[ "${INSTALL_ZOXIDE:-true}" == "true" ]] || { info "Skipping zoxide"; return; }
+  section "zoxide"
+  if command -v zoxide &>/dev/null; then
+    success "zoxide already installed"
+  else
+    [[ -n "${ARCH_GO:-}" ]] || detect_arch
+    local tag ver triple asset
+    tag="$(resolve_github_tag ajeetdsouza/zoxide "${ZOXIDE_VERSION:-}")"
+    ver="${tag#v}"
+    if [[ "$ARCH_OS" == "darwin" ]]; then
+      triple="${ARCH_RUST}-apple-darwin"
+    else
+      triple="${ARCH_RUST}-unknown-linux-musl"
+    fi
+    asset="zoxide-${ver}-${triple}.tar.gz"
+    if $DRY_RUN; then
+      dry "install zoxide ${tag} (${asset}) to /usr/local/bin"
+    else
+      install_github_bin ajeetdsouza/zoxide "$tag" "$asset" zoxide
+      success "zoxide $(zoxide --version 2>/dev/null | head -1)"
+    fi
+  fi
+  local zoxide_shell="bash"
+  [[ "$SHELL_RC" == *zsh* ]] && zoxide_shell="zsh"
+  append_to_shell_rc "# zoxide" "eval \"\$(zoxide init ${zoxide_shell})\""
+}
+
+install_just() {
+  [[ "${INSTALL_JUST:-false}" == "true" ]] || { info "Skipping just"; return; }
+  section "just"
+  if command -v just &>/dev/null; then
+    success "just already installed"
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local tag ver triple asset
+  tag="$(resolve_github_tag casey/just "${JUST_VERSION:-}")"
+  ver="${tag#v}"
+  if [[ "$ARCH_OS" == "darwin" ]]; then
+    triple="${ARCH_RUST}-apple-darwin"
+  else
+    triple="${ARCH_RUST}-unknown-linux-musl"
+  fi
+  asset="just-${ver}-${triple}.tar.gz"
+  if $DRY_RUN; then dry "install just ${tag} (${asset}) to /usr/local/bin"; return; fi
+  install_github_bin casey/just "$tag" "$asset" just
+  success "just $(just --version 2>/dev/null | head -1)"
+}
+
+install_yq() {
+  [[ "${INSTALL_YQ:-false}" == "true" ]] || { info "Skipping yq"; return; }
+  section "yq"
+  if command -v yq &>/dev/null; then
+    success "yq already installed"
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local tag asset
+  tag="$(resolve_github_tag mikefarah/yq "${YQ_VERSION:-}")"
+  asset="yq_${ARCH_OS}_${ARCH_GO}"
+  if $DRY_RUN; then dry "install yq ${tag} (${asset}) to /usr/local/bin/yq"; return; fi
+  install_github_bin mikefarah/yq "$tag" "$asset" yq
+  success "yq $(yq --version 2>/dev/null | head -1)"
+}
+
+install_k9s() {
+  [[ "${INSTALL_K9S:-false}" == "true" ]] || { info "Skipping k9s"; return; }
+  section "k9s"
+  if command -v k9s &>/dev/null; then
+    success "k9s already installed"
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local tag asset
+  tag="$(resolve_github_tag derailed/k9s "${K9S_VERSION:-}")"
+  asset="k9s_${ARCH_OS_TITLE}_${ARCH_GO}.tar.gz"
+  if $DRY_RUN; then dry "install k9s ${tag} (${asset}) to /usr/local/bin"; return; fi
+  install_github_bin derailed/k9s "$tag" "$asset" k9s
+  success "k9s installed"
+}
+
+install_neovim() {
+  [[ "${INSTALL_NEOVIM:-false}" == "true" ]] || { info "Skipping Neovim"; return; }
+  section "Neovim"
+  if command -v nvim &>/dev/null; then
+    success "nvim already installed"
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local tag asset tmp archive top
+  tag="$(resolve_github_tag neovim/neovim "${NEOVIM_VERSION:-}")"
+  if [[ "$ARCH_OS" == "darwin" ]]; then
+    asset="nvim-macos-${ARCH_LAZY}.tar.gz"
+  else
+    asset="nvim-linux-${ARCH_LAZY}.tar.gz"
+  fi
+  if $DRY_RUN; then dry "install neovim ${tag} (${asset}) under /opt"; return; fi
+  tmp="$(mktemp -d)"
+  archive="${tmp}/${asset}"
+  download_verified_asset neovim/neovim "$tag" "$asset" "$archive"
+  assert_safe_tar_paths "$archive"
+  top="$(awk -F/ 'NR == 1 { print $1; exit }' <<<"$(tar -tzf "$archive")")"
+  [[ -n "$top" ]] || error "Could not read the Neovim archive layout"
+  $SUDO rm -rf "/opt/${top}"
+  $SUDO tar -C /opt -xzf "$archive"
+  $SUDO ln -sfn "/opt/${top}/bin/nvim" /usr/local/bin/nvim
+  rm -rf "$tmp"
+  success "nvim $(nvim --version | head -1)"
+}
+
+# ---------------------------------------------------------------------------
+# Rust
+# ---------------------------------------------------------------------------
+install_rust() {
+  [[ "${INSTALL_RUST:-false}" == "true" ]] || { info "Skipping Rust"; return; }
+  section "Rust (rustup)"
+  if command -v rustup &>/dev/null; then
+    success "rustup already installed"
+    return
+  fi
+  local toolchain="${RUST_TOOLCHAIN:-stable}"
+  [[ -z "$toolchain" ]] && toolchain="stable"
+  info "Installing rustup (${toolchain}) from https://sh.rustup.rs"
+  run_visible "curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain '${toolchain}'"
+  append_to_shell_rc "# rustup" '. "$HOME/.cargo/env"'
+  if [[ -f "${HOME}/.cargo/env" ]]; then
+    # shellcheck disable=SC1091
+    source "${HOME}/.cargo/env"
+  fi
+  success "rustup installed"
+}
+
+# ---------------------------------------------------------------------------
+# Kubernetes CLI tools
+# ---------------------------------------------------------------------------
+install_kubectl() {
+  [[ "${INSTALL_KUBECTL:-false}" == "true" ]] || { info "Skipping kubectl"; return; }
+  section "kubectl"
+  if command -v kubectl &>/dev/null; then
+    success "kubectl already installed"
+    return
+  fi
+  [[ -n "${ARCH_GO:-}" ]] || detect_arch
+  local ver="${KUBECTL_VERSION:-}"
+  if [[ -z "$ver" ]]; then
+    ver="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"
+  fi
+  local url="https://dl.k8s.io/release/${ver}/bin/${ARCH_OS}/${ARCH_GO}/kubectl"
+  if $DRY_RUN; then dry "install kubectl ${ver} from ${url}"; return; fi
+  local tmp bin sum expected actual
+  tmp="$(mktemp -d)"
+  bin="${tmp}/kubectl"
+  sum="${tmp}/kubectl.sha256"
+  info "Downloading kubectl ${ver}"
+  curl -fL --retry 3 --retry-delay 2 -o "$bin" "$url"
+  curl -fsSL -o "$sum" "${url}.sha256"
+  expected="$(awk '{print tolower($1)}' "$sum")"
+  actual="$(file_sha256 "$bin")"
+  if [[ "$actual" != "$expected" ]]; then
+    rm -rf "$tmp"
+    error "SHA256 mismatch for kubectl. Expected ${expected} got ${actual}"
+  fi
+  info "SHA256 verified for kubectl ${ver}"
+  $SUDO install -m 0755 "$bin" /usr/local/bin/kubectl
+  rm -rf "$tmp"
+  success "kubectl $(kubectl version --client=true 2>/dev/null | head -1)"
+}
+
+install_helm() {
+  [[ "${INSTALL_HELM:-false}" == "true" ]] || { info "Skipping Helm"; return; }
+  section "Helm"
+  if command -v helm &>/dev/null; then
+    success "helm already installed"
+    return
+  fi
+  case "$OS_FAMILY" in
+    macos)
+      if [[ -n "${HELM_VERSION:-}" ]]; then
+        warn "HELM_VERSION applies to the Linux installer; Homebrew installs the current helm formula"
+      fi
+      run "brew install helm"
+      ;;
+    *)
+      if [[ -n "${HELM_VERSION:-}" ]]; then
+        info "Installing Helm ${HELM_VERSION} via the official Helm installer"
+        run_visible "curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash -s -- --version '${HELM_VERSION}'"
+      else
+        info "Installing Helm via the official Helm installer"
+        run_visible "curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash"
+      fi
+      ;;
+  esac
+  success "Helm installed"
+}
+
+# ---------------------------------------------------------------------------
 # Post-install summary
 # ---------------------------------------------------------------------------
 print_summary() {
   section "Installation Summary"
-  local tools=(git node npm pnpm uv ruff ansible terraform docker podman go starship opencode rg fzf direnv jq)
+  local tools=(
+    git node npm pnpm uv ruff ansible terraform docker podman go starship opencode
+    rg fzf direnv jq gh lazygit delta bat fd zoxide tmux shellcheck rustc just yq
+    kubectl helm k9s nvim codex claude code code-server
+  )
   for t in "${tools[@]}"; do
     if command -v "$t" &>/dev/null 2>&1; then
       local ver
@@ -701,6 +1342,25 @@ print_summary() {
           go)       go version | awk '{print $3}' ;;
           starship) starship --version | head -1 ;;
           rg)       rg --version | head -1 | awk '{print $2}' ;;
+          gh)       gh --version 2>/dev/null | head -1 || echo installed ;;
+          lazygit)  lazygit --version 2>/dev/null | head -1 || echo installed ;;
+          delta)    delta --version 2>/dev/null | head -1 || echo installed ;;
+          bat)      bat --version 2>/dev/null | head -1 || echo installed ;;
+          fd)       fd --version 2>/dev/null | head -1 || echo installed ;;
+          zoxide)   zoxide --version 2>/dev/null | head -1 || echo installed ;;
+          tmux)     tmux -V 2>/dev/null || echo installed ;;
+          shellcheck) shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}' || echo installed ;;
+          rustc)    rustc --version 2>/dev/null || echo installed ;;
+          just)     just --version 2>/dev/null | head -1 || echo installed ;;
+          yq)       yq --version 2>/dev/null | head -1 || echo installed ;;
+          kubectl)  kubectl version --client=true 2>/dev/null | head -1 || echo installed ;;
+          helm)     helm version --short 2>/dev/null || echo installed ;;
+          k9s)      k9s version 2>/dev/null | head -1 || echo installed ;;
+          nvim)     nvim --version 2>/dev/null | head -1 || echo installed ;;
+          codex)    codex --version 2>/dev/null | head -1 || echo installed ;;
+          claude)   claude --version 2>/dev/null | head -1 || echo installed ;;
+          code)     code --version 2>/dev/null | head -1 || echo installed ;;
+          code-server) code-server --version 2>/dev/null | head -1 || echo installed ;;
           *)        $t --version 2>/dev/null | head -1 || echo "installed" ;;
         esac
       )
@@ -724,6 +1384,7 @@ main() {
   parse_args "$@"
   load_config
   detect_os
+  detect_arch
   maybe_sudo
   detect_shell_rc
 
@@ -746,6 +1407,21 @@ main() {
   install_starship
   install_bash_prompt
   install_opencode
+  install_codex
+  install_claude
+  install_vscode_cli
+  install_code_server
+  install_gh
+  install_lazygit
+  install_delta
+  install_zoxide
+  install_rust
+  install_just
+  install_yq
+  install_kubectl
+  install_helm
+  install_k9s
+  install_neovim
   print_summary
 }
 

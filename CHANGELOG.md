@@ -4,6 +4,16 @@ All notable changes to vm-tools are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-11-05
+
+### Added
+
+- Optional Codex CLI, Claude Code, VS Code CLI (`code tunnel`), and code-server installers. All four are off by default and none of them are started or signed in by the script
+- Daily CLI tools, on by default: GitHub CLI, lazygit, delta, bat, fd, zoxide, tmux, and shellcheck
+- Optional Rust (rustup), just, yq, Neovim, kubectl, Helm, and k9s
+- GitHub release installs verify the asset sha256 digest. kubectl verifies the upstream checksum. Claude Code on Linux uses the signed apt or dnf repository
+- `--dry-run` no longer writes shell rc snippets
+
 ## [1.1.0] — 2026-07-23
 
 ### Added
