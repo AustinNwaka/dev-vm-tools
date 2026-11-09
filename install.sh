@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # vm-tools/install.sh  —  Development VM bootstrap
-# Version: 1.2.0
+# Version: 1.3.0
 #
 # Supported OS families:
 #   • Ubuntu / Debian
@@ -119,6 +119,7 @@ load_config() {
     INSTALL_TMUX=true; INSTALL_SHELLCHECK=true; INSTALL_RUST=false
     INSTALL_JUST=false; INSTALL_YQ=false; INSTALL_KUBECTL=false
     INSTALL_HELM=false; INSTALL_K9S=false; INSTALL_NEOVIM=false
+    INSTALL_GITHUB_SSH=true; GIT_USER_NAME=""; GIT_USER_EMAIL=""
     NODE_VERSION="lts/*"; GO_VERSION=""; PNPM_VERSION=""; ANSIBLE_VERSION=""
     CODEX_VERSION=""; CLAUDE_VERSION=""; VSCODE_CLI_COMMIT=""
     CODE_SERVER_VERSION=""; LAZYGIT_VERSION=""; DELTA_VERSION=""
@@ -140,7 +141,7 @@ load_config() {
                INSTALL_GH INSTALL_LAZYGIT INSTALL_DELTA INSTALL_BAT INSTALL_FD \
                INSTALL_ZOXIDE INSTALL_TMUX INSTALL_SHELLCHECK \
                INSTALL_RUST INSTALL_JUST INSTALL_YQ INSTALL_KUBECTL \
-               INSTALL_HELM INSTALL_K9S INSTALL_NEOVIM; do
+               INSTALL_HELM INSTALL_K9S INSTALL_NEOVIM INSTALL_GITHUB_SSH; do
       declare -g "$var"=false
     done
     for t in "${ONLY_TOOLS[@]}"; do
@@ -150,6 +151,12 @@ load_config() {
 
     [[ "${INSTALL_ANSIBLE:-false}" == "true" ]] && INSTALL_UV=true
     [[ "${INSTALL_TERRAFORM:-false}" == "true" ]] && INSTALL_CURL=true
+  fi
+
+  # GitHub SSH setup needs git and the GitHub CLI. --skip still wins below.
+  if [[ "${INSTALL_GITHUB_SSH:-false}" == "true" ]]; then
+    INSTALL_GIT=true
+    INSTALL_GH=true
   fi
 
   # Apply --skip overrides
@@ -1076,6 +1083,255 @@ install_gh() {
 }
 
 # ---------------------------------------------------------------------------
+# Git identity and GitHub SSH
+# ---------------------------------------------------------------------------
+have_tty() {
+  [[ -r /dev/tty && -w /dev/tty ]]
+}
+
+ensure_openssh() {
+  if command -v ssh-keygen &>/dev/null && command -v ssh &>/dev/null; then
+    return
+  fi
+  case "$OS_FAMILY" in
+    debian) run "$SUDO apt-get install -y -qq openssh-client" ;;
+    rhel)   run "$SUDO dnf install -y -q openssh-clients" ;;
+    macos)  warn "OpenSSH is part of macOS; ssh-keygen was not found" ;;
+  esac
+}
+
+prompt_git_identity() {
+  local reply="" attempt
+  GIT_PROMPT_NAME=""
+  GIT_PROMPT_EMAIL=""
+  for attempt in 1 2 3; do
+    reply=""
+    read -r -p "Git user.name (the name on your commits): " reply </dev/tty || return 1
+    if [[ -n "${reply// }" ]]; then
+      GIT_PROMPT_NAME="$reply"
+      break
+    fi
+    warn "A name is required."
+  done
+  [[ -n "$GIT_PROMPT_NAME" ]] || return 1
+
+  local email_re='^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
+  for attempt in 1 2 3; do
+    reply=""
+    read -r -p "Git user.email (the email on your commits): " reply </dev/tty || return 1
+    if [[ "$reply" =~ $email_re ]]; then
+      GIT_PROMPT_EMAIL="$reply"
+      return 0
+    fi
+    warn "Enter an email address, for example ada@example.com"
+  done
+  return 1
+}
+
+configure_github_ssh_client() {
+  local pub="$1"
+  local priv="${pub%.pub}"
+  local config="${HOME}/.ssh/config"
+  local marker="# vm-tools github ssh"
+  mkdir -p "${HOME}/.ssh"
+  chmod 700 "${HOME}/.ssh"
+  if [[ -f "$config" ]] && grep -qF "$marker" "$config"; then
+    info "GitHub SSH client config already present"
+  elif [[ -f "$config" ]] && grep -Eq '^[[:space:]]*Host[[:space:]]+([^#[:space:]]+[[:space:]]+)*github\.com([[:space:]]|$)' "$config"; then
+    info "An existing github.com SSH host entry was left unchanged"
+  else
+    cat >> "$config" <<EOF
+
+${marker}
+Host github.com
+  HostName github.com
+  User git
+  IdentityFile ${priv}
+  IdentitiesOnly yes
+EOF
+    chmod 600 "$config"
+    info "Added a github.com host entry to ${config}"
+  fi
+
+  if ! git config --global --get-all 'url.git@github.com:.insteadof' 2>/dev/null | grep -qx 'https://github.com/'; then
+    git config --global url."git@github.com:".insteadOf "https://github.com/"
+    info "Git will use SSH for https://github.com/ URLs"
+  fi
+}
+
+print_github_key_instructions() {
+  local pub="$1"
+  local title="vm-tools@$(hostname -s 2>/dev/null || hostname)"
+  warn "The public key is not on the GitHub account yet."
+  warn "Add it at https://github.com/settings/ssh/new"
+  info "Title: ${title}"
+  info "Key type: authentication"
+  info "Public key: $(<"$pub")"
+}
+
+upload_github_ssh_key() {
+  local pub="$1"
+  local title="vm-tools@$(hostname -s 2>/dev/null || hostname)"
+  if ! command -v gh &>/dev/null; then
+    warn "GitHub CLI is not available, so the key was not uploaded."
+    print_github_key_instructions "$pub"
+    return
+  fi
+  if ! gh auth status >/dev/null 2>&1; then
+    if have_tty; then
+      info "GitHub CLI is not signed in. A browser login starts next, then the public key is uploaded."
+      if ! gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web --scopes admin:public_key </dev/tty; then
+        warn "GitHub login was not completed."
+        print_github_key_instructions "$pub"
+        return
+      fi
+    else
+      warn "GitHub CLI is not signed in. Run 'gh auth login' in a terminal, then re-run ./install.sh."
+      print_github_key_instructions "$pub"
+      return
+    fi
+  fi
+
+  local output="" status=0
+  set +e
+  if have_tty; then
+    output="$(gh ssh-key add "$pub" --title "$title" --type authentication </dev/tty 2>&1 | tee /dev/tty)"
+  else
+    output="$(gh ssh-key add "$pub" --title "$title" --type authentication 2>&1)"
+  fi
+  status=$?
+  set -e
+  if [[ "$status" -eq 0 ]]; then
+    success "Uploaded the SSH public key to GitHub (${title})"
+    return
+  fi
+  if grep -qiE 'already (in use|exists)|key is already' <<<"$output"; then
+    success "This SSH public key is already on the GitHub account"
+    return
+  fi
+  warn "Could not upload the SSH key with gh: ${output}"
+  print_github_key_instructions "$pub"
+}
+
+verify_github_ssh() {
+  local output status
+  set +e
+  output="$(ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 -T git@github.com 2>&1)"
+  status=$?
+  set -e
+  if grep -qi "successfully authenticated" <<<"$output"; then
+    success "SSH authentication to git@github.com succeeded"
+    return
+  fi
+  warn "GitHub did not confirm SSH authentication yet (ssh exited ${status})."
+  [[ -n "$output" ]] && info "${output}"
+}
+
+install_github_ssh() {
+  [[ "${INSTALL_GITHUB_SSH:-false}" == "true" ]] || { info "Skipping GitHub SSH setup"; return; }
+  section "Git identity and GitHub SSH"
+
+  if ! command -v git &>/dev/null; then
+    warn "git is not installed, so GitHub SSH setup was skipped."
+    return
+  fi
+
+  ensure_openssh
+  if ! $DRY_RUN && ! command -v ssh-keygen &>/dev/null; then
+    warn "ssh-keygen is not available, so GitHub SSH setup was skipped."
+    return
+  fi
+
+  local name="${GIT_USER_NAME:-}"
+  local email="${GIT_USER_EMAIL:-}"
+  local existing_name="" existing_email=""
+  existing_name="$(git config --global --get user.name 2>/dev/null || true)"
+  existing_email="$(git config --global --get user.email 2>/dev/null || true)"
+  [[ -n "$name" ]] || name="$existing_name"
+  [[ -n "$email" ]] || email="$existing_email"
+
+  if [[ -z "$name" || -z "$email" ]]; then
+    if $DRY_RUN; then
+      dry "prompt for git user.name and user.email"
+    elif have_tty; then
+      info "Git commit identity is incomplete. Enter the name and email Git should record."
+      if prompt_git_identity; then
+        [[ -n "$name" ]] || name="$GIT_PROMPT_NAME"
+        [[ -n "$email" ]] || email="$GIT_PROMPT_EMAIL"
+      else
+        warn "Git identity was not entered."
+      fi
+    else
+      warn "Git user.name and user.email are unset. Set GIT_USER_NAME and GIT_USER_EMAIL in config.env, or run ./install.sh from a terminal."
+    fi
+  fi
+
+  if [[ -n "$name" && -n "$email" ]]; then
+    if $DRY_RUN; then
+      dry "git config --global user.name \"${name}\""
+      dry "git config --global user.email \"${email}\""
+    else
+      git config --global user.name "$name"
+      git config --global user.email "$email"
+      success "git identity: ${name} <${email}>"
+    fi
+  fi
+
+  local pub="" candidate
+  for candidate in \
+    "${HOME}/.ssh/id_ed25519.pub" \
+    "${HOME}/.ssh/id_ecdsa.pub" \
+    "${HOME}/.ssh/id_rsa.pub"
+  do
+    if [[ -s "$candidate" ]]; then
+      pub="$candidate"
+      break
+    fi
+  done
+
+  local comment="${email:-$(id -un)@$(hostname -s 2>/dev/null || hostname)}"
+  if [[ -z "$pub" && -f "${HOME}/.ssh/id_ed25519" ]]; then
+    if $DRY_RUN; then
+      dry "ssh-keygen -y -f ${HOME}/.ssh/id_ed25519 > ${HOME}/.ssh/id_ed25519.pub"
+    else
+      ssh-keygen -y -f "${HOME}/.ssh/id_ed25519" > "${HOME}/.ssh/id_ed25519.pub"
+      chmod 644 "${HOME}/.ssh/id_ed25519.pub"
+      success "Recreated the public key from ${HOME}/.ssh/id_ed25519"
+    fi
+    pub="${HOME}/.ssh/id_ed25519.pub"
+  fi
+
+  if [[ -z "$pub" ]]; then
+    if $DRY_RUN; then
+      dry "ssh-keygen -t ed25519 -C \"${comment}\" -f ${HOME}/.ssh/id_ed25519 -N \"\""
+      pub="${HOME}/.ssh/id_ed25519.pub"
+    else
+      mkdir -p "${HOME}/.ssh"
+      chmod 700 "${HOME}/.ssh"
+      ssh-keygen -t ed25519 -C "$comment" -f "${HOME}/.ssh/id_ed25519" -N ""
+      chmod 600 "${HOME}/.ssh/id_ed25519"
+      chmod 644 "${HOME}/.ssh/id_ed25519.pub"
+      pub="${HOME}/.ssh/id_ed25519.pub"
+      success "Generated ${pub}"
+    fi
+  else
+    success "Using existing public key ${pub}"
+  fi
+
+  if $DRY_RUN; then
+    dry "ensure ~/.ssh/config uses ${pub%.pub} for github.com"
+    dry "git config --global url.git@github.com:.insteadOf https://github.com/"
+    dry "gh ssh-key add ${pub} --type authentication (after gh auth login, if needed)"
+    dry "ssh -T git@github.com"
+    return
+  fi
+
+  configure_github_ssh_client "$pub"
+  upload_github_ssh_key "$pub"
+  verify_github_ssh
+}
+
+# ---------------------------------------------------------------------------
 # GitHub-released CLI tools
 # ---------------------------------------------------------------------------
 install_lazygit() {
@@ -1412,6 +1668,7 @@ main() {
   install_vscode_cli
   install_code_server
   install_gh
+  install_github_ssh
   install_lazygit
   install_delta
   install_zoxide

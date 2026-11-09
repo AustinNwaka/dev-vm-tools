@@ -23,6 +23,7 @@ One-shot development VM bootstrap for **Ubuntu/Debian**, **RHEL family** (Fedora
 | Developer Experience | **ruff**                                             | Python linter + formatter                 | uv tool / astral.sh                           |
 | Developer Experience | **opencode**                                         | AI coding assistant CLI                   | npm / pnpm global                             |
 | Developer Experience | **GitHub CLI**                                       | PRs, issues, and releases                 | GitHub official repo / Homebrew               |
+| Developer Experience | **GitHub SSH**                                       | Commit identity and `git@github.com`      | OpenSSH key, `gh ssh-key add`, or the website |
 | Developer Experience | **lazygit**, **delta**                               | Git TUI and diff pager                    | GitHub release (SHA256-verified)              |
 | Developer Experience | **bat**, **fd**, **zoxide**                          | Modern cat, find, and cd                  | OS package or GitHub release                  |
 | Developer Experience | **tmux**, **shellcheck**                             | Terminal sessions and shell linting       | OS package / Homebrew                         |
@@ -92,6 +93,9 @@ OPTIONS
 
 # Use a team-shared config
 ./install.sh --config /etc/vm-tools/team.env
+
+# Prepare git identity and GitHub SSH on their own
+./install.sh --only github_ssh
 ```
 
 ## Customisation (`config.env`)
@@ -116,7 +120,18 @@ PNPM_VERSION="9.15.0"     # leave empty for latest
 ANSIBLE_VERSION="2.18.3"  # leave empty for latest ansible-core
 ```
 
-`--only` and `--skip` take the lowercase flag name: `vscode_cli`, `code_server`, `gh`, `kubectl`.
+`--only` and `--skip` take the lowercase flag name: `vscode_cli`, `code_server`, `github_ssh`, `gh`, `kubectl`.
+
+## GitHub over SSH
+
+With `INSTALL_GITHUB_SSH=true` (the default), the script prepares this machine to clone and push with `git@github.com`:
+
+1. It sets `git config --global user.name` and `user.email` from `GIT_USER_NAME` and `GIT_USER_EMAIL`. When those are empty and the identity is not already configured, an interactive run asks for them.
+2. It keeps an existing `~/.ssh/id_ed25519.pub`, `id_ecdsa.pub`, or `id_rsa.pub`. When none of those exist, it generates an Ed25519 key with no passphrase.
+3. It points `github.com` at that key in `~/.ssh/config`, and sends `https://github.com/` URLs over SSH.
+4. When `gh` is signed in, it uploads the public key with `gh ssh-key add`. Otherwise an interactive run starts `gh auth login` and then uploads the key. A run that cannot sign in prints the public key and https://github.com/settings/ssh/new.
+
+Fill in the name and email in `config.env` for an unattended run. `./install.sh --skip github_ssh` leaves git identity and SSH keys alone.
 
 Codex and Claude Code are installed, then left for you to sign in (`codex`, `claude`). The VS Code CLI is the official `code` binary; `code tunnel` starts VS Code Server after you accept the server license. `code-server` is the browser IDE and is not started or enabled as a service. delta becomes the git diff pager only when `core.pager` is still unset.
 

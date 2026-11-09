@@ -4,6 +4,13 @@ All notable changes to vm-tools are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] — 2026-11-09
+
+### Added
+
+- GitHub SSH setup: git `user.name` and `user.email`, an Ed25519 key when none exists, an SSH host entry for `github.com`, and upload through `gh ssh-key add` or instructions for https://github.com/settings/ssh/new
+- `INSTALL_GITHUB_SSH`, `GIT_USER_NAME`, and `GIT_USER_EMAIL` in `config.env`. The setup is on by default and can be run alone with `--only github_ssh`
+
 ## [1.2.0] — 2026-11-05
 
 ### Added
