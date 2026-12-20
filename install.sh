@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # vm-tools/install.sh  —  Development VM bootstrap
-# Version: 1.3.0
+# Version: 1.4.0
 #
 # Supported OS families:
 #   • Ubuntu / Debian
@@ -1682,4 +1682,11 @@ main() {
   print_summary
 }
 
+# Structured requirements are data, never shell configuration. Dispatch before
+# normal setup/logging/config sourcing so dry-run performs no host modifications.
+for argument in "$@"; do
+  if [[ "$argument" == "--requirements" ]]; then
+    exec python3 "${SCRIPT_DIR}/requirements_installer.py" "$@"
+  fi
+done
 main "$@"
