@@ -37,6 +37,17 @@ One-shot development VM bootstrap for **Ubuntu/Debian**, **RHEL family** (Fedora
 | Developer Experience | **Starship**                                         | Cross-shell prompt (alternative to above) | starship.rs                                   |
 | Developer Experience | **ripgrep**, **fzf**, **direnv**, **htop**, **tree** | CLI workflow tools                        | system package manager                        |
 
+## Install packages from a requirements report
+
+Use the [requirements-file interface](REQUIREMENTS.md) to install reviewed package
+versions on a target Linux host. Discovery and migration belong to external tools;
+this interface only installs packages and pulls requested images.
+
+```bash
+./install.sh --requirements /secure/requirements.json --dry-run
+./install.sh --requirements /secure/requirements.json --apply
+```
+
 ## Quick start
 
 ```bash

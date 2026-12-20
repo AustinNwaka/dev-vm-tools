@@ -4,6 +4,13 @@ All notable changes to vm-tools are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] — 2026-12-20
+
+### Added
+
+- Independent JSON requirements installer with a versioned data contract, validation-only default, explicit apply, pinned Python/uv/Node/pnpm runtimes and native/client/Docker database package modes on Debian/Ubuntu Linux. No discovery or migration behavior.
+- Offline rejection/plan/dispatch tests and requirements-interface documentation. Native installations remain pending disposable-VM validation.
+
 ## [1.3.0] — 2026-11-09
 
 ### Added
