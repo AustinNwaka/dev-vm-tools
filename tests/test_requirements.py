@@ -43,6 +43,19 @@ class RequirementsTests(unittest.TestCase):
         self.assertFalse(any("postgresql-16" in x for x in actions[0]["packages"]))
         self.assertFalse(any(x["operation"] in {"run", "restore", "discover"} for x in actions))
 
+    def test_docker_nginx_pulls_image_without_installing_native_service(self):
+        packages = [{"name": "nginx", "mode": "docker", "version": "1.27.5-alpine"}]
+        with self.assertRaises(ValueError):
+            installer.validate(manifest(packages))
+        data = installer.validate(manifest(packages + [{"name": "docker", "version": "system"}]))
+        actions = installer.plan(data, Path("/prefix"))["actions"]
+        self.assertNotIn("nginx", actions[0]["packages"])
+        self.assertEqual(actions[-1], {"operation": "pull", "image": "nginx:1.27.5-alpine"})
+
+    def test_native_nginx_contract_remains_compatible(self):
+        data = installer.validate(manifest([{"name": "nginx", "version": "system"}]))
+        self.assertIn("nginx", installer.plan(data, Path("/prefix"))["actions"][0]["packages"])
+
     def test_native_redis_exact_apt_pin(self):
         data = installer.validate(manifest([{"name": "redis", "mode": "native", "version": "7.0.15",
                                              "package_version": "5:7.0.15-1~deb12u5"}]))

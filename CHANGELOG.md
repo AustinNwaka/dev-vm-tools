@@ -4,6 +4,11 @@ All notable changes to vm-tools are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] — 2026-12-20
+
+- Accept Docker Nginx package requirements and pull its requested official image without installing a conflicting native nginx service. Preserve the existing native/system Nginx contract.
+- Add offline validation/mapping coverage; installation remains separate from discovery and migration.
+
 ## [1.4.0] — 2026-12-20
 
 ### Added

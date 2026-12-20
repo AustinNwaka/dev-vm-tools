@@ -18,7 +18,7 @@ import tarfile
 import tempfile
 import urllib.request
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 PG = re.compile(r"[1-9][0-9]")
 IMAGE = re.compile(r"[0-9]+(?:\.[0-9]+){0,2}(?:-alpine(?:[0-9.]+)?)?")
@@ -69,6 +69,9 @@ def validate(data):
         if name in {"uv", "python", "node", "pnpm"}:
             require(EXACT.fullmatch(version), f"{name}: exact x.y.z version required")
             require(set(item) == {"name", "version"}, f"{name}: mode/package_version unsupported")
+        elif name == "nginx" and item.get("mode") == "docker":
+            require(set(item) == {"name", "version", "mode"} and IMAGE.fullmatch(version),
+                    "nginx Docker mode requires a numeric official image tag")
         elif name == "postgresql":
             require(item.get("mode") in {"native", "client", "docker"},
                     "postgresql: select native, client or docker")
@@ -103,7 +106,7 @@ def plan(data, prefix):
     actions = []
     apt = {"ca-certificates", "curl", "xz-utils"}
     for name, pkg in items.items():
-        if name in UTILITY:
+        if name in UTILITY and pkg.get("mode") != "docker":
             apt.add(UTILITY[name])
         if name == "postgresql" and pkg["mode"] in {"native", "client"}:
             suffix = "=" + pkg["package_version"] if "package_version" in pkg else ""
@@ -117,9 +120,9 @@ def plan(data, prefix):
     for name in ["docker", "uv", "node", "python", "pnpm"]:
         if name in items:
             actions.append({"operation": name, "version": items[name]["version"]})
-    for name in ["postgresql", "redis"]:
-        if name in items and items[name]["mode"] == "docker":
-            image = "postgres" if name == "postgresql" else "redis"
+    for name in ["postgresql", "redis", "nginx"]:
+        if name in items and items[name].get("mode") == "docker":
+            image = "postgres" if name == "postgresql" else name
             actions.append({"operation": "pull", "image": f"{image}:{items[name]['version']}"})
     return {"installer_version": VERSION, "prefix": str(prefix), "actions": actions,
             "notes": ["Installs packages and pulls images only; no containers, DB roles, restores or app launches.",

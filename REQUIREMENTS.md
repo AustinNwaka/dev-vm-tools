@@ -80,7 +80,8 @@ intentionally extensible through reviewed installer code, not report commands.
 | `redis`, `native` | Numeric version plus exact `package_version` | APT `redis-server` and `redis-tools` pinned to the supplied distro package version |
 | `redis`, `docker` | Numeric official image tag | Pulls `redis:<version>`; requires explicit `docker` entry |
 | `docker` | `system` | Existing official-repository Docker Engine installer, not a pinned Engine version |
-| `git`, `rsync`, `nginx`, `tesseract-ocr`, `build-essential`, `libpq-dev` | `system` | Target distribution packages from configured APT repositories |
+| `nginx`, `docker` mode | Numeric official image tag, e.g. `1.27.5-alpine` | Pulls the Nginx image only; requires a Docker entry; does not install native nginx |
+| `git`, `rsync`, `nginx` (native/system), `tesseract-ocr`, `build-essential`, `libpq-dev` | `system` | Target distribution packages from configured APT repositories |
 
 PostgreSQL native/client accepts optional `package_version` to pin both server and
 client to an exact distro version. Without it, a major request intentionally uses
@@ -127,3 +128,7 @@ bash -n install.sh
 Offline tests cover contract rejection, package/version mappings, runtime dependencies,
 Docker image-only plans and read-only dispatch. A real disposable Debian/Ubuntu
 VM installation remains necessary before production provisioning approval.
+
+Docker Nginx support requires installer 1.5.0 or newer. The schema remains v1;
+older installers reject this new package mode. Shared proxy configuration and
+virtual hosts must be provisioned by the migration workflow, not the installer.

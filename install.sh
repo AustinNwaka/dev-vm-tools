@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # vm-tools/install.sh  —  Development VM bootstrap
-# Version: 1.4.0
+# Version: 1.5.0
 #
 # Supported OS families:
 #   • Ubuntu / Debian
