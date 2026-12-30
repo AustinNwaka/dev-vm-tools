@@ -118,7 +118,7 @@ load_config() {
     INSTALL_DELTA=true; INSTALL_BAT=true; INSTALL_FD=true; INSTALL_ZOXIDE=true
     INSTALL_TMUX=true; INSTALL_SHELLCHECK=true; INSTALL_RUST=false
     INSTALL_JUST=false; INSTALL_YQ=false; INSTALL_KUBECTL=false
-    INSTALL_HELM=false; INSTALL_K9S=false; INSTALL_NEOVIM=false
+    INSTALL_TAILSCALE=false; INSTALL_HELM=false; INSTALL_K9S=false; INSTALL_NEOVIM=false
     INSTALL_GITHUB_SSH=true; GIT_USER_NAME=""; GIT_USER_EMAIL=""
     NODE_VERSION="lts/*"; GO_VERSION=""; PNPM_VERSION=""; ANSIBLE_VERSION=""
     CODEX_VERSION=""; CLAUDE_VERSION=""; VSCODE_CLI_COMMIT=""
@@ -141,7 +141,7 @@ load_config() {
                INSTALL_GH INSTALL_LAZYGIT INSTALL_DELTA INSTALL_BAT INSTALL_FD \
                INSTALL_ZOXIDE INSTALL_TMUX INSTALL_SHELLCHECK \
                INSTALL_RUST INSTALL_JUST INSTALL_YQ INSTALL_KUBECTL \
-               INSTALL_HELM INSTALL_K9S INSTALL_NEOVIM INSTALL_GITHUB_SSH; do
+               INSTALL_TAILSCALE INSTALL_HELM INSTALL_K9S INSTALL_NEOVIM INSTALL_GITHUB_SSH; do
       declare -g "$var"=false
     done
     for t in "${ONLY_TOOLS[@]}"; do
@@ -152,6 +152,8 @@ load_config() {
     [[ "${INSTALL_ANSIBLE:-false}" == "true" ]] && INSTALL_UV=true
     [[ "${INSTALL_TERRAFORM:-false}" == "true" ]] && INSTALL_CURL=true
   fi
+
+  if [[ "${INSTALL_TAILSCALE:-false}" == true ]]; then INSTALL_CURL=true; fi
 
   # GitHub SSH setup needs git and the GitHub CLI. --skip still wins below.
   if [[ "${INSTALL_GITHUB_SSH:-false}" == "true" ]]; then
@@ -1633,6 +1635,37 @@ print_summary() {
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+install_tailscale() {
+  [[ "${INSTALL_TAILSCALE:-false}" == true ]] || return 0
+  section "Tailscale"
+  if $DRY_RUN; then
+    dry "Install Tailscale if missing, start tailscaled and sign in if needed"
+    return
+  fi
+  if [[ "$OS_FAMILY" == macos ]]; then
+    command -v tailscale >/dev/null || brew install tailscale
+    $SUDO brew services start tailscale
+  else
+    if ! command -v tailscale >/dev/null; then
+      local installer
+      installer=$(mktemp)
+      if ! curl -fsSL https://tailscale.com/install.sh -o "$installer" || ! sh "$installer"; then
+        rm -f "$installer"
+        error "Tailscale installation failed"
+      fi
+      rm -f "$installer"
+    fi
+    $SUDO systemctl enable --now tailscaled
+  fi
+  # Keep the one-time authentication URL out of install.log.
+  if ! tailscale status --json | grep -E '"BackendState":[[:space:]]*"Running"' >/dev/null; then
+    info "Follow the Tailscale sign-in link if prompted"
+    $SUDO tailscale up --timeout=5m
+  fi
+  tailscale ip
+  success "Tailscale connected"
+}
+
 main() {
   echo "" > "$LOG_FILE"
   echo -e "${BOLD}vm-tools bootstrap — $(date)${RESET}" | tee -a "$LOG_FILE"
@@ -1679,6 +1712,7 @@ main() {
   install_helm
   install_k9s
   install_neovim
+  install_tailscale
   print_summary
 }
 

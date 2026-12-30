@@ -48,6 +48,18 @@ this interface only installs packages and pulls requested images.
 ./install.sh --requirements /secure/requirements.json --apply
 ```
 
+## Tailscale
+
+Run `./install.sh --only tailscale` or set `INSTALL_TAILSCALE=true` for a full
+bootstrap. Linux uses the official Tailscale installer and systemd. macOS
+uses the Homebrew formula and a system service. Use only one Tailscale
+installation on macOS.
+
+Open the printed link in a browser on any device and approve the VM within
+five minutes. If the link expires, run `sudo tailscale up` again. Check
+`tailscale status` and `tailscale ip` after approval. Connected machines
+skip sign-in on subsequent runs.
+
 ## Quick start
 
 ```bash
