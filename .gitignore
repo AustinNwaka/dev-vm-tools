@@ -1,5 +1,10 @@
-install.log
 *.log
-my.env
-custom.env
-*.local.env
+
+# Local environment files and backups
+.env
+.env.*
+*.env
+*.env.*
+*.env~
+!/.env.example
+__pycache__/

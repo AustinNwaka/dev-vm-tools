@@ -64,11 +64,11 @@ skip sign-in on subsequent runs.
 
 ```bash
 git clone https://github.com/AustinNwaka/dev-vm-tools.git
-cd vm-tools
+cd dev-vm-tools
 chmod +x install.sh
 
 # Review/edit tool flags and versions first
-cp config.env my.env      # optional: keep a custom copy outside git
+cp -n .env.example config.env  # preserve existing settings
 vim config.env
 
 ./install.sh
@@ -123,6 +123,11 @@ OPTIONS
 
 ## Customisation (`config.env`)
 
+Git ignores `config.env`, other local environment files and their backups.
+The installer uses built-in defaults when `config.env` is absent. It never
+loads the tracked [template](.env.example), even with `--config`. Only use
+trusted configuration files because Bash executes their contents.
+
 Edit `config.env` before running. Every tool has a `INSTALL_<TOOL>=true/false` flag.
 
 ```bash
@@ -158,7 +163,7 @@ Fill in the name and email in `config.env` for an unattended run. `./install.sh 
 
 Codex and Claude Code are installed, then left for you to sign in (`codex`, `claude`). The VS Code CLI is the official `code` binary; `code tunnel` starts VS Code Server after you accept the server license. `code-server` is the browser IDE and is not started or enabled as a service. delta becomes the git diff pager only when `core.pager` is still unset.
 
-All flags and their defaults are documented in [`config.env`](config.env).
+All flags and their defaults are documented in [`.env.example`](.env.example).
 
 ## Idempotency
 
@@ -192,7 +197,7 @@ tail -f install.log
 
 ## Adding new tools
 
-1. Add an `INSTALL_<TOOL>` flag in `config.env`.
+1. Add an `INSTALL_<TOOL>` flag in `.env.example` and set its built-in default in `install.sh`.
 2. Write an `install_<tool>()` function in `install.sh` following the existing pattern.
 3. Call the function in `main()`.
 

@@ -9,7 +9,7 @@
 #   • macOS (Homebrew)
 #
 # Usage:
-#   ./install.sh                   # uses config.env defaults
+#   ./install.sh                   # uses config.env or built-in defaults
 #   ./install.sh --no-docker       # skip Docker/Podman
 #   ./install.sh --only uv pnpm    # install only listed tools
 #   ./install.sh --skip ruff direnv
@@ -101,6 +101,11 @@ parse_args() {
 # Config loading
 # ---------------------------------------------------------------------------
 load_config() {
+  # Use an explicit path so Bash cannot source a namesake from PATH.
+  [[ "$CONFIG_FILE" == */* ]] || CONFIG_FILE="./$CONFIG_FILE"
+  if [[ "${CONFIG_FILE##*/}" == .env.example || "$CONFIG_FILE" -ef "$SCRIPT_DIR/.env.example" ]]; then
+    error "The example is documentation only. Copy it to config.env and edit the copy."
+  fi
   if [[ -f "$CONFIG_FILE" ]]; then
     # shellcheck source=/dev/null
     source "$CONFIG_FILE"
